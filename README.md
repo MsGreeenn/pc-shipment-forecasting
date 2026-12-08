@@ -143,6 +143,4 @@ streamlit run app.py
 
 Statista / Gartner. Personal computer (PC) shipments worldwide from 1st quarter 2009 to 1st quarter 2026, by vendor.
 
-## 💬 Feedback
 
-Feel free to explore the application, experiment with different model configurations, and share your feedback!
