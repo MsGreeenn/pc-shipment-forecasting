@@ -119,6 +119,48 @@ def experiment(df, vendor, scope, lags, extra, season, methods, horizon, alpha, 
                 skipped.append(f'{p} ({name}: future inputs unavailable)')
     return pd.DataFrame(results),pd.DataFrame(future_rows,columns=['Quarter','Model','Forecast (million)']),skipped
 
+def combined_forecast_chart(data, vendor, res, fc, horizon):
+    """Keep historical evaluation and recursive projections visually distinct."""
+    history_periods = data.index[-horizon:]
+    cutoff = data.index.max()
+    future_periods = pd.PeriodIndex(fc['Quarter'], freq='Q') if not fc.empty else pd.PeriodIndex([], freq='Q')
+    end = max(cutoff, future_periods.max()) if len(future_periods) else cutoff
+    periods = pd.period_range(history_periods.min(), end, freq='Q')
+    labels = periods.astype(str).tolist()
+    positions = {q: i for i, q in enumerate(labels)}
+    colors = {'Seasonal Naive':'#69BDF5', 'Ridge':'#387CF4', 'Random Forest':'#F4A6D7', 'SVR':'#32B69B'}
+    fig = go.Figure()
+    fig.add_scatter(x=[positions[str(q)] for q in history_periods],
+                    y=data[vendor].reindex(history_periods).tolist(), name='Actual',
+                    mode='lines+markers', line=dict(color='#FF4545', width=3.5), connectgaps=False,
+                    customdata=history_periods.astype(str).tolist(), hovertemplate='%{customdata}: %{y:.3f}M')
+    for name, color in colors.items():
+        back = res[res['Model']==name] if not res.empty else pd.DataFrame()
+        fut = fc[fc['Model']==name] if not fc.empty else pd.DataFrame()
+        if not back.empty:
+            values = back.set_index('Quarter')['Prediction'].reindex(history_periods.astype(str))
+            fig.add_scatter(x=[positions[str(q)] for q in history_periods], y=values.tolist(),
+                            name=name, legendgroup=name, mode='lines+markers',
+                            line=dict(color=color,width=2.5),connectgaps=False,
+                            customdata=history_periods.astype(str).tolist(), hovertemplate='%{customdata}: %{y:.3f}M')
+        if not fut.empty:
+            future_labels = periods[periods>cutoff].astype(str).tolist()
+            values = fut.set_index('Quarter')['Forecast (million)'].reindex(future_labels)
+            # Start future forecasts at the actual cutoff, not a historical prediction.
+            fig.add_scatter(x=[positions[str(cutoff)]]+[positions[q] for q in future_labels],
+                            y=[data.loc[cutoff,vendor]]+values.tolist(), name=name+' (future)',
+                            legendgroup=name, showlegend=back.empty, mode='lines+markers',
+                            line=dict(color=color,dash='dash',width=2.5),connectgaps=False,
+                            customdata=[str(cutoff)+' (actual anchor)']+future_labels, hovertemplate='%{customdata}: %{y:.3f}M')
+    if end>cutoff:
+        boundary = positions[str(cutoff)]+0.5
+        fig.add_vrect(x0=boundary,x1=len(labels)-0.5,fillcolor='#6495ED',opacity=.10,line_width=0,layer='below')
+        fig.add_vline(x=boundary,line_dash='dot',line_color='#999999')
+        fig.add_annotation(x=boundary,y=1.04,yref='paper',text='Future forecast →',showarrow=False,xanchor='left')
+    fig.update_xaxes(tickmode='array',tickvals=list(range(len(labels))),ticktext=labels,range=[-0.35,len(labels)-0.65],title='Quarter')
+    fig.update_layout(yaxis_title='PC shipments (million units)',legend_title='Model',margin=dict(t=55),hovermode='x')
+    return fig
+
 tab1,tab2,tab3=st.tabs(['Market Intelligence','ML Forecasting Lab','Business Planning'])
 with tab1:
     st.header('Market overview')
@@ -158,11 +200,11 @@ with tab2:
     if run:
         with st.spinner('Running expanding-window backtest...'):
             res,fc,skipped=experiment(data,vendor,scope,lags,extra,season,methods,horizon,alpha,depth,leaf,future_horizon)
-        st.session_state['experiment_result_multi']=(vendor,data.to_csv(),res,fc,skipped,str(data.index.max()+1))
-    saved=st.session_state.get('experiment_result_multi')
+        st.session_state['experiment_result_combined']=(vendor,data.to_csv(),res,fc,skipped,horizon)
+    saved=st.session_state.get('experiment_result_combined')
     valid=saved is not None and saved[0]==vendor and saved[1]==data.to_csv()
     if valid:
-        _,_,res,fc,skipped,target=saved
+        _,_,res,fc,skipped,saved_horizon=saved
         if skipped: st.warning('Unavailable quarters (missing features or insufficient history): '+', '.join(skipped))
         if not res.empty:
             res=res.assign(Error=res.Prediction-res.Actual)
@@ -170,27 +212,21 @@ with tab2:
             scores['MAE gain (%)']=100*(1-scores.MAE/scores.loc['Seasonal Naive','MAE']) if scores.loc['Seasonal Naive','MAE']>0 else np.nan
             st.dataframe(scores.round(4))
             st.plotly_chart(px.bar(scores.reset_index(),x='Model',y=['MAE','RMSE'],barmode='group'),use_container_width=True)
-            fig=px.line(res,x='Quarter',y='Prediction',color='Model',markers=True)
-            actual=res.drop_duplicates('Quarter'); fig.add_scatter(x=actual.Quarter,y=actual.Actual,name='Actual',line=dict(dash='dash',width=3))
-            st.plotly_chart(fig,use_container_width=True)
             st.download_button('Download backtest CSV',res.to_csv(index=False),'backtest.csv')
+        if not res.empty or not fc.empty:
+            st.subheader('Historical backtest and future shipment forecasts')
+            st.plotly_chart(combined_forecast_chart(data, vendor, res, fc, saved_horizon), use_container_width=True)
+            st.caption('Solid model lines: rolling one-quarter backtest. Dashed model lines: recursive future forecasts from the last observed data cutoff. MAE and RMSE above apply only to the historical backtest.')
         if not fc.empty:
             st.subheader('Future shipment forecasts')
-            st.dataframe(fc.pivot(index='Quarter',columns='Model',values='Forecast (million)').round(3))
-            hist=data[vendor].tail(8).dropna()
-            fig=go.Figure()
-            fig.add_scatter(x=hist.index.astype(str),y=hist.values,name='Actual',mode='lines+markers',line=dict(width=3))
-            for name,g in fc.groupby('Model',sort=False):
-                fig.add_scatter(x=[str(data.index.max())]+g.Quarter.tolist(),y=[data[vendor].iloc[-1]]+g['Forecast (million)'].tolist(),name=name,mode='lines+markers',line=dict(dash='dash'))
-            fig.update_layout(xaxis_title='Quarter',yaxis_title='PC shipments (million units)')
-            st.plotly_chart(fig,use_container_width=True)
+            st.dataframe(fc.pivot(index='Quarter',columns='Model',values='Forecast (million)').sort_index().round(3))
             st.download_button('Download future forecasts',fc.to_csv(index=False),'future_forecasts.csv')
             st.caption('Recursive forecasts use earlier predictions as inputs, including predicted competitor shipments. One-quarter backtest scores do not measure multi-quarter accuracy.')
         st.caption('Exploratory backtest: parameters are user-selected, not independently tuned. All models use identical available evaluation quarters. Publication delays are not modeled.')
     else: st.info('Run an experiment for the selected vendor.')
 with tab3:
     st.header('Production planning simulator')
-    saved=st.session_state.get('experiment_result_multi')
+    saved=st.session_state.get('experiment_result_combined')
     if saved is None or saved[0]!=vendor or saved[1]!=data.to_csv() or saved[3].empty:
         st.info('Run Tab 2 first to obtain a forecast for this vendor.')
     else:
