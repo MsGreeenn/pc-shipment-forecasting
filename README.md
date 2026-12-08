@@ -9,7 +9,7 @@ An interactive business analytics application integrating historical PC market a
 
 ## 🚀 Live Demo
 
-[Open Streamlit App](YOUR_STREAMLIT_URL)
+[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://pc-shipment-forecasting-agbsvfhybrchxsxkuqwk82.streamlit.app/)
 
 No installation is required. If the app has gone to sleep, click the button to wake it up.
 
